@@ -1,0 +1,66 @@
+# OS & IDE
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+local.properties
+google-services.json
+
+# Android / Gradle
+android-app/.gradle/
+android-app/build/
+android-app/*/build/
+android-app/captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Java / Maven
+backend/target/
+backend/.mvn/timing.properties
+*.class
+*.jar
+!backend/.mvn/wrapper/maven-wrapper.jar
+
+# C / Native Build
+algorithms-c/build/
+algorithms-c/bin/
+*.o
+*.obj
+*.so
+*.dll
+*.dylib
+*.a
+*.exe
+*.out
+
+# Python / Data Pipeline
+data-pipeline/__pycache__/
+data-pipeline/**/__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+dist/
+
+# Generated Databases & Logs
+*.log
+*.db-journal
+*.db-wal
+*.db-shm
+data-pipeline/output/

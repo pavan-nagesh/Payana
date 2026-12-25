@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#ffffff" />
+    <title>Payana</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <button class="topbar-brand" id="brand-menu" type="button" aria-label="Open Payana menu" aria-expanded="false">
+          <span class="brand-mark">
+            <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M20 4c-7.2 0-13 5.8-13 13 0 9.8 13 19 13 19s13-9.2 13-19c0-7.2-5.8-13-13-13Z"/><path class="brand-pulse" d="M10.5 20h5l2.4-7 4.1 14 2.5-7h5"/></svg>
+          </span>
+          <span>Payana</span>
+        </button>
+        <div class="top-search">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
+          <input id="map-search" type="search" placeholder="Search places, colleges, hospitals..." autocomplete="off" aria-label="Search places and businesses on map" />
+          <div class="top-search-results" id="map-search-results" role="listbox"></div>
+        </div>
+        <button type="button" class="icon-button" id="notifications-toggle" aria-label="Notifications" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><path d="M18 16H6l1.5-2V9a4.5 4.5 0 0 1 9 0v5L18 16ZM10 19h4"/></svg>
+        </button>
+        <section class="notification-popover" id="notification-popover" hidden aria-live="polite">
+          <strong>Service updates</strong>
+          <p>Nearby shows mapped stops and fresh BMTC GPS when the feed is available. Train and metro live arrivals are not shown.</p>
+        </section>
+      </header>
+
+      <aside class="sidebar" id="sidebar" aria-label="Payana menu">
+        <div class="drawer-heading">
+          <button type="button" class="back-arrow" id="drawer-back" aria-label="Go back" hidden>←</button>
+          <span class="drawer-title">Payana</span>
+          <button type="button" id="drawer-close" aria-label="Close menu">×</button>
+        </div>
+        <nav class="side-nav" aria-label="Main menu">
+          <button class="nav-item" data-view="nearby" type="button">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M22 12h-3M12 22v-3M2 12h3"/></svg>
+            <span>Nearby transit</span>
+          </button>
+          <button class="nav-item" data-view="plan" type="button">
+            <svg viewBox="0 0 24 24"><path d="M12 21s6-5.4 6-11.5a6 6 0 1 0-12 0C6 15.6 12 21 12 21Z"/><circle cx="12" cy="9.5" r="2"/></svg>
+            <span>Plan journey</span>
+          </button>
+          <button class="nav-item" data-view="saved" type="button">
+            <svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4V3Z"/></svg>
+            <span>Saved places</span>
+          </button>
+          <button class="nav-item" data-view="eago" type="button">
+            <svg viewBox="0 0 24 24"><path d="M3 16v-4l2-5h11l3 5v4M3 12h16M6 16h.01M16 16h.01"/><circle cx="7" cy="17" r="2"/><circle cx="16" cy="17" r="2"/></svg>
+            <span>Eago <small class="beta-label">BETA</small></span>
+          </button>
+          <button class="nav-item" data-view="settings" type="button">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>
+            <span>Settings</span>
+          </button>
+          <button class="nav-item" data-view="emergency" type="button">
+            <svg viewBox="0 0 24 24"><path d="M12 3 21 19H3L12 3Z"/><path d="M12 9v4M12 16h.01"/></svg>
+            <span>Emergency</span>
+          </button>
+          <button class="nav-item" data-view="feedback" type="button">
+            <svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4V5Z"/><path d="M8 9h8M8 12h5"/></svg>
+            <span>Feedback</span>
+          </button>
+        </nav>
+
+        <section class="drawer-section nearby-panel" id="nearby-panel" hidden>
+          <h2>Nearby transit</h2>
+          <p>Find nearby stops and stations, and see fresh BMTC vehicle positions when the live feed is available.</p>
+          <div class="nearby-controls">
+            <label for="nearby-radius">Search radius</label>
+            <select id="nearby-radius">
+              <option value="1">1 km</option>
+              <option value="3">3 km</option>
+              <option value="5" selected>5 km</option>
+              <option value="10">10 km</option>
+            </select>
+          </div>
+          <div class="nearby-modes" aria-label="Nearby transport modes">
+            <label><input type="checkbox" data-nearby-mode="BUS" checked />BMTC bus</label>
+            <label><input type="checkbox" data-nearby-mode="METRO" checked />Metro</label>
+            <label><input type="checkbox" data-nearby-mode="TRAIN" checked />Train</label>
+          </div>
+          <button type="button" class="nearby-search-button" id="nearby-search">Use my location</button>
+          <p class="nearby-status" id="nearby-status" role="status">Your location is used only after you choose Use my location.</p>
+          <div class="nearby-list" id="nearby-list"></div>
+          <p class="nearby-data-note">Station locations are reference data. Train platform arrivals and metro live positions are not available here, so no arrival times are invented.</p>
+        </section>
+
+        <section class="drawer-section" id="saved-panel" hidden>
+          <h2>Saved places</h2>
+          <div class="recent-row">
+            <button type="button" data-place="home"><span>⌂</span><div><small>Home</small><strong id="home-label">Set home</strong></div></button>
+            <button type="button" data-place="work"><span>▦</span><div><small>Work</small><strong id="work-label">Set work</strong></div></button>
+          </div>
+        </section>
+
+        <section class="drawer-section eago-panel" id="eago-panel" hidden>
+          <h2>Eago <span class="beta-label">BETA</span></h2>
+          <p>Coordinate a pickup or drop-off with someone already travelling nearby and heading your way.</p>
+          <div class="coming-soon"><strong>Coming soon</strong><span>Eago is a separate project and is not connected yet.</span></div>
+        </section>
+
+        <section class="drawer-section" id="settings-panel" hidden>
+          <h2>Settings</h2>
+          <div class="setting-row">
+            <span><strong>Appearance</strong><small>Light or dark map controls</small></span>
+            <button type="button" id="theme-toggle" aria-pressed="false">Dark mode</button>
+          </div>
+          <div class="setting-block">
+            <label for="default-route-sort">Route ranking</label>
+            <select id="default-route-sort">
+              <option value="fastest">Fastest</option>
+              <option value="fewest-transfers">Fewest transfers</option>
+            </select>
+          </div>
+          <div class="setting-block">
+            <strong>Preferred modes</strong>
+            <div class="preference-modes">
+              <label><input type="checkbox" data-preference-mode="CAR" />Car</label>
+              <label><input type="checkbox" data-preference-mode="BUS" checked />BMTC bus</label>
+              <label><input type="checkbox" data-preference-mode="METRO" checked />Metro</label>
+              <label><input type="checkbox" data-preference-mode="TRAIN" checked />Train</label>
+              <label><input type="checkbox" data-preference-mode="WALK" checked />Walk</label>
+            </div>
+          </div>
+        </section>
+
+        <section class="drawer-section" id="emergency-panel" hidden>
+          <h2>Emergency help</h2>
+          <p>If you are in immediate danger, call the appropriate emergency service. Payana does not dispatch emergency services.</p>
+          <div class="emergency-list">
+            <a class="emergency-card" href="tel:112"><strong>112</strong><span>Unified emergency response</span></a>
+            <a class="emergency-card" href="tel:108"><strong>108</strong><span>Ambulance</span></a>
+            <a class="emergency-card" href="tel:100"><strong>100</strong><span>Police</span></a>
+            <a class="emergency-card" href="tel:101"><strong>101</strong><span>Fire and rescue</span></a>
+          </div>
+          <p class="nearby-data-note">Call links use your device's phone app. Availability depends on your network and location.</p>
+        </section>
+
+        <section class="drawer-section" id="feedback-panel" hidden>
+          <h2>Feedback</h2>
+          <p>Tell us what worked well or what would make your journey easier. Your draft stays in this browser until you submit it.</p>
+          <form id="feedback-form" class="feedback-form">
+            <label for="feedback-category">Topic</label>
+            <select id="feedback-category" name="category">
+              <option>General</option>
+              <option>Routes or transit data</option>
+              <option>Map or location</option>
+              <option>Accessibility</option>
+              <option>Bug report</option>
+            </select>
+            <label for="feedback-message">Message</label>
+            <textarea id="feedback-message" name="message" rows="5" maxlength="1000" placeholder="What should we improve?" required></textarea>
+            <button type="submit" class="nearby-search-button">Save feedback</button>
+            <p class="nearby-status" id="feedback-status" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+
+        <section class="sidebar-place-details" id="place-details" hidden aria-live="polite">
+          <h2 id="place-detail-name"></h2>
+          <span id="place-detail-type"></span>
+          <p id="place-detail-address"></p>
+          <div class="place-detail-actions">
+            <button type="button" id="place-directions">Directions</button>
+            <button type="button" id="place-details-close" aria-label="Close place details">×</button>
+          </div>
+        </section>
+      </aside>
+      <button class="drawer-backdrop" id="drawer-backdrop" type="button" aria-label="Close menu" hidden></button>
+
+      <main class="main-area">
+        <section class="workspace" id="plan-view">
+          <div class="map-panel">
+            <div class="city-map" id="city-map" role="application" aria-label="OpenStreetMap, initially centered on Bengaluru"></div>
+            <section class="map-location-tools" aria-label="Location and direction controls">
+              <button type="button" class="map-tool-button" id="show-my-location" aria-label="Center map on my current location" title="Center map on my location">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3M23 12h-3M12 23v-3M1 12h3"/></svg>
+              </button>
+              <button type="button" class="map-tool-button" id="compass-control" aria-label="Compass: north is up" aria-controls="location-info" aria-expanded="false" title="Compass">
+                <span class="mini-compass-north">N</span>
+                <svg class="mini-compass-needle" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 4 11-4 9-4-9 4-11Z"/><path d="M12 2v20"/></svg>
+              </button>
+              <button type="button" class="map-tool-button" id="share-location" aria-label="Share my location" title="Share location" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.7 10.6 6.6-4.2M8.7 13.4l6.6 4.2"/></svg>
+              </button>
+            </section>
+            <section class="map-location-info" id="location-info" hidden aria-label="Current location details">
+              <p id="location-status" role="status" aria-live="polite">The website does not request location on opening. Tap My location when you want to show where you are.</p>
+              <p id="location-heading" class="location-heading">North is up on this map. GPS heading appears while you are moving.</p>
+              <small>Your location stays in this browser unless you choose Share.</small>
+            </section>
+            <section class="navigation-guidance" id="navigation-guidance" hidden aria-live="polite">
+              <strong id="navigation-instruction">Navigation is off</strong>
+              <span id="navigation-distance"></span>
+            </section>
+          </div>
+          <aside class="journey-panel" id="journey-panel" aria-label="Plan a journey">
+            <div class="journey-heading">
+              <div><span class="heading-kicker">Plan a journey</span><h1>Where do you want to go?</h1></div>
+              <div class="journey-heading-actions">
+                <button type="button" class="back-arrow planner-back" id="planner-back" aria-label="Go back">←</button>
+                <button type="button" class="close-panel" id="close-planner" aria-label="Close journey planner">×</button>
+              </div>
+            </div>
+            <fieldset class="mode-filter-group">
+              <legend>Travel modes</legend>
+              <p class="mode-hint">Transit options can combine selected services.</p>
+              <label><input type="checkbox" data-route-mode="CAR" /><span>Car</span></label>
+              <label><input type="checkbox" data-route-mode="BUS" checked /><span>Bus</span></label>
+              <label><input type="checkbox" data-route-mode="METRO" checked /><span>Metro</span></label>
+              <label><input type="checkbox" data-route-mode="TRAIN" checked /><span>Train</span></label>
+              <label><input type="checkbox" data-route-mode="WALK" checked /><span>Walk</span></label>
+            </fieldset>
+            <form class="place-form" id="place-form">
+              <div class="place-field">
+                <label for="from-place">From <button id="locate-me" type="button">Use my location</button></label>
+                <div class="place-input"><span class="origin-dot"></span><input id="from-place" placeholder="Search starting place" autocomplete="off" aria-label="Search starting location" aria-autocomplete="list" aria-expanded="false" /><button type="button" aria-label="Clear starting place">×</button></div>
+                <div class="autocomplete-list" id="from-suggestions" role="listbox"></div>
+              </div>
+              <button class="swap-button" id="swap-places" type="button" aria-label="Swap places">
+                <svg viewBox="0 0 20 20"><path d="m7 4-3 3 3 3M4 7h12M13 10l3 3-3 3M16 13H4"/></svg>
+              </button>
+              <div class="place-field">
+                <label for="to-place">To</label>
+                <div class="place-input"><span class="destination-dot"></span><input id="to-place" placeholder="Search destination" autocomplete="off" aria-label="Search destination" aria-autocomplete="list" aria-expanded="false" /><button type="button" aria-label="Clear destination">×</button></div>
+                <div class="autocomplete-list" id="to-suggestions" role="listbox"></div>
+              </div>
+              <button class="find-button" type="submit">Find routes <span>→</span></button>
+            </form>
+            <div class="results-head">
+              <div><strong id="results-title">Transit routes</strong><span id="route-count">Choose places to begin</span></div>
+              <label class="sort-control" for="route-sort">Sort
+                <select id="route-sort">
+                  <option value="fastest">Fastest</option>
+                  <option value="fewest-transfers">Fewest transfers</option>
+                </select>
+              </label>
+            </div>
+            <p class="route-message" id="route-message" role="status">Search a place, choose Directions, and select a starting point.</p>
+            <div class="route-list" id="route-list"></div>
+            <section class="route-detail-panel" id="route-details" hidden></section>
+            <p class="route-live-status" id="route-live-status" hidden></p>
+            <button class="start-navigation" id="start-navigation" type="button" aria-label="Start turn-by-turn navigation" aria-pressed="false" disabled>
+              <span class="start-icon"><svg viewBox="0 0 24 24"><path d="m12 3 8 18-8-4-8 4 8-18Z"/></svg></span>
+              <span><small>Choose a route first</small><strong>Navigation is not active</strong></span>
+              <b>Start</b>
+            </button>
+          </aside>
+        </section>
+      </main>
+    </div>
+
+    <script src="data.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script src="script.js"></script>
+  </body>
+</html>
