@@ -1,5 +1,5 @@
 (() => {
-  const ASSET_ROOT = "website-data/data/src/main/assets/";
+  const ASSET_ROOT = "data/transit/";
   const FILES = [
     "bmtc_stops.tsv",
     "bmtc_routes.tsv",

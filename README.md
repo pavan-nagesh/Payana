@@ -17,9 +17,9 @@ Payana is a browser-based Bengaluru transit and journey-planning website. It com
 
 - **Frontend:** semantic HTML5, CSS3, and vanilla JavaScript.
 - **Map:** Leaflet.js with OpenStreetMap tiles, Nominatim search, Overpass map features, and OSRM-compatible routing services.
-- **Transit data:** bundled TSV reference data loaded by `data.js`.
+- **Transit data:** bundled TSV reference data loaded by `src/js/transit-data-loader.js`.
 - **Java OOP backend:** Java 21, Spring Boot, immutable domain models, service/controller separation, and a Dijkstra shortest-path API in `backend/`.
-- **C DSA module:** a standalone weighted graph and Dijkstra implementation in `algorithms-c/`.
+- **C DSA module:** a standalone weighted graph and Dijkstra implementation in `native-dsa/`.
 - **Hosting:** Vercel for the static frontend and Railway for the optional Java API.
 
 ## Run locally
@@ -40,7 +40,7 @@ The website works without a backend. Live BMTC positions are enabled when a comp
 GET /api/v1/tracking/bmtc/vehicles
 ```
 
-The optional Spring Boot service in `backend/` can provide this endpoint. A deployment using a different API origin can set `window.PAYANA_API_BASE_URL` before loading `script.js`.
+The optional Spring Boot service in `backend/` can provide this endpoint. A deployment using a different API origin can set `window.PAYANA_API_BASE_URL` before loading `src/js/app.js`.
 
 ## Deploy
 
@@ -52,11 +52,11 @@ Import this repository into Vercel with the project root set to `/`. It is a sta
 
 Create a Railway service from this repository and use the repository root as the service root. `railway.toml` builds the Maven project in `backend/`, starts the Spring Boot JAR, and exposes `/api/v1/routes/health` as the health check. Set `PORT` through Railway automatically; no database is required for the demonstration routing endpoint.
 
-The frontend can call the deployed API by defining `window.PAYANA_API_BASE_URL` before `script.js` loads. The core browser planner remains functional when the optional API is unavailable.
+The frontend can call the deployed API by defining `window.PAYANA_API_BASE_URL` before `src/js/app.js` loads. The core browser planner remains functional when the optional API is unavailable.
 
 ## Data
 
-The browser loads the following bundled reference files from `website-data/data/src/main/assets/`:
+The browser loads the following bundled reference files from `data/transit/`:
 
 - BMTC stops, routes, and route-stop relationships
 - Metro stations and route-stop relationships
@@ -70,12 +70,12 @@ These are reference data, not live schedules. Walking and driving durations are 
 ```text
 .
 ├── index.html                 Browser entry point
-├── styles.css                 Website styles and responsive layout
-├── script.js                  Map, search, routing, navigation, and menu logic
-├── data.js                    Bundled transit-data loader and route model
-├── website-data/data/...      Bundled TSV files used by the website
+├── src/css/app.css            Website styles and responsive layout
+├── src/js/app.js              Map, search, routing, navigation, and menu logic
+├── src/js/transit-data-loader.js  Bundled transit-data loader and route model
+├── data/transit/...           Bundled TSV files used by the website
 ├── backend/                   Java OOP Spring Boot routing API
-├── algorithms-c/              C graph/Dijkstra DSA module
+├── native-dsa/                C graph/Dijkstra DSA module
 └── railway.toml               Railway backend deployment configuration
 ```
 
