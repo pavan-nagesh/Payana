@@ -1,0 +1,7 @@
+[build]
+builder = "NIXPACKS"
+buildCommand = "cd backend && mvn -q -DskipTests package"
+
+[deploy]
+startCommand = "java -jar backend/target/payana-routing-api-1.0.0.jar"
+healthcheckPath = "/api/v1/routes/health"

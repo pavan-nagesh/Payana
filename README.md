@@ -13,6 +13,15 @@ Payana is a browser-based Bengaluru transit and journey-planning website. It com
 - Emergency call links for 112, 108, 100, and 101.
 - Feedback form that stores the latest submission locally in the browser.
 
+## Technology stack
+
+- **Frontend:** semantic HTML5, CSS3, and vanilla JavaScript.
+- **Map:** Leaflet.js with OpenStreetMap tiles, Nominatim search, Overpass map features, and OSRM-compatible routing services.
+- **Transit data:** bundled TSV reference data loaded by `data.js`.
+- **Java OOP backend:** Java 21, Spring Boot, immutable domain models, service/controller separation, and a Dijkstra shortest-path API in `backend/`.
+- **C DSA module:** a standalone weighted graph and Dijkstra implementation in `algorithms-c/`.
+- **Hosting:** Vercel for the static frontend and Railway for the optional Java API.
+
 ## Run locally
 
 The website must be served over HTTP so the browser can load the bundled TSV files. From the repository root, use any static HTTP server, such as VS Code Live Server, or:
@@ -32,6 +41,18 @@ GET /api/v1/tracking/bmtc/vehicles
 ```
 
 The optional Spring Boot service in `backend/` can provide this endpoint. A deployment using a different API origin can set `window.PAYANA_API_BASE_URL` before loading `script.js`.
+
+## Deploy
+
+### Vercel frontend
+
+Import this repository into Vercel with the project root set to `/`. It is a static site: use no build command and leave the output directory empty. Vercel serves `index.html` directly.
+
+### Railway Java API
+
+Create a Railway service from this repository and use the repository root as the service root. `railway.toml` builds the Maven project in `backend/`, starts the Spring Boot JAR, and exposes `/api/v1/routes/health` as the health check. Set `PORT` through Railway automatically; no database is required for the demonstration routing endpoint.
+
+The frontend can call the deployed API by defining `window.PAYANA_API_BASE_URL` before `script.js` loads. The core browser planner remains functional when the optional API is unavailable.
 
 ## Data
 
@@ -53,10 +74,9 @@ These are reference data, not live schedules. Walking and driving durations are 
 ├── script.js                  Map, search, routing, navigation, and menu logic
 ├── data.js                    Bundled transit-data loader and route model
 ├── website-data/data/...      Bundled TSV files used by the website
-├── backend/                   Optional Spring Boot live-feed proxy
-├── database/                  Backend database schema and seed data
-├── docs/                      Project documentation
-└── docker-compose.yml         Optional PostgreSQL/PostGIS and Redis services
+├── backend/                   Java OOP Spring Boot routing API
+├── algorithms-c/              C graph/Dijkstra DSA module
+└── railway.toml               Railway backend deployment configuration
 ```
 
 ## External services
