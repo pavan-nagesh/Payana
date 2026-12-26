@@ -4,11 +4,11 @@ Payana is a browser-based Bengaluru transit and journey-planning website. It com
 
 ## Features
 
-- Bengaluru map with OpenStreetMap attribution and place search.
+- Bengaluru map with OpenStreetMap attribution, place search, aerial imagery, and an optional OSM building-extrusion 3D mode.
 - Multimodal journey planning for BMTC bus, Namma Metro, rail, walking, and car estimates.
 - Bundled BMTC, metro, rail, and Karnataka place data for route discovery without a database connection.
 - Nearby stops and stations with optional live BMTC vehicle positions.
-- GPS-follow navigation with walking and driving guidance.
+- GPS-follow navigation with walking and driving guidance, including step-by-step route instructions.
 - Saved Home and Work places, route preferences, and light/dark appearance settings.
 - Emergency call links for 112, 108, 100, and 101.
 - Feedback form that stores the latest submission locally in the browser.
@@ -16,7 +16,7 @@ Payana is a browser-based Bengaluru transit and journey-planning website. It com
 ## Technology stack
 
 - **Frontend:** semantic HTML5, CSS3, and vanilla JavaScript.
-- **Map:** Leaflet.js with OpenStreetMap tiles, Nominatim search, Overpass map features, and OSRM-compatible routing services.
+- **Map:** Leaflet.js with OpenStreetMap tiles, Nominatim search, Overpass map/building features, Esri aerial tiles, and OSRM-compatible routing services.
 - **Transit data:** bundled TSV reference data loaded by `src/js/transit-data-loader.js`.
 - **Java OOP backend:** Java 21, Spring Boot, immutable domain models, service/controller separation, and a Dijkstra shortest-path API in `backend/`.
 - **C DSA module:** a standalone weighted graph and Dijkstra implementation in `native-dsa/`.
@@ -81,7 +81,7 @@ These are reference data, not live schedules. Walking and driving durations are 
 
 ## External services
 
-The website uses OpenStreetMap tiles and community routing/search services, including Nominatim, Overpass, OSRM, and the public walking router. Follow each provider's usage policy and retain visible OpenStreetMap attribution for deployments.
+The website uses OpenStreetMap tiles and community routing/search services, including Nominatim, Overpass, OSRM, and the public walking router. Aerial mode uses Esri World Imagery. The 3D mode is an in-map visualization of OSM building footprints and mapped building levels; it is not photographic street imagery. Follow each provider's usage policy and retain visible attribution for deployments.
 
 ## Privacy notes
 

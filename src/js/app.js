@@ -4,6 +4,8 @@ const NOMINATIM_URL = "https://nominatim.openstreetmap.org";
 const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
 const WALK_ROUTER_URL = "https://routing.openstreetmap.de/routed-foot/route/v1/driving";
 const CAR_ROUTER_URL = "https://router.project-osrm.org/route/v1/driving";
+const ESRI_IMAGERY_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+const OSM_BUILDINGS_URL = "https://overpass-api.de/api/interpreter";
 const LIVE_BMTC_REFRESH_MS = 20000;
 const LIVE_BMTC_ENDPOINT = `${String(window.PAYANA_API_BASE_URL || "").replace(/\/+$/, "")}/api/v1/tracking/bmtc/vehicles`;
 const NEARBY_DEFAULT_RADIUS_KM = 5;
@@ -133,6 +135,24 @@ let routePreferences = {
 };
 let lastGeocoderRequest = 0;
 let geocoderQueue = Promise.resolve();
+let imageryLayer = null;
+let buildings3dLayer = null;
+let threeDMap = null;
+let threeDBuildingLayerIds = [];
+let threeDLocationMarker = null;
+let threeDPlaceMarker = null;
+let selectedPlaceMarker = null;
+const THREE_D_ROUTE_SOURCE = "payana-active-route";
+const THREE_D_ROUTE_LAYER = "payana-active-route-line";
+let locationWatch = null;
+let locationFollowEnabled = false;
+let lastLocationContextPoint = null;
+let buildings3dRequest = null;
+let buildingReloadTimer = null;
+let threeDOrbit = null;
+let orientationEnabled = false;
+let activeMapMode = "map";
+let mapModeGeneration = 0;
 
 function setMessage(message, type = "") {
   elements.routeMessage.textContent = message;
@@ -167,7 +187,15 @@ function initializeMap() {
     return;
   }
 
-  map = L.map("city-map", { zoomControl: true, preferCanvas: true }).setView(BENGALURU, 12);
+  map = L.map("city-map", {
+    zoomControl: true,
+    preferCanvas: true,
+    dragging: true,
+    touchZoom: true,
+    scrollWheelZoom: true,
+    doubleClickZoom: true,
+    keyboard: true,
+  }).setView(BENGALURU, 12);
   map.zoomControl.setPosition("bottomright");
   map.attributionControl.setPrefix("");
   renderer = L.canvas({ padding: 0.4 });
@@ -175,14 +203,318 @@ function initializeMap() {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
+  imageryLayer = L.tileLayer(ESRI_IMAGERY_URL, {
+    maxZoom: 19,
+    attribution: "Tiles &copy; Esri",
+  });
+  // Keep the map canvas clean; attribution remains available from the info button.
+  map.attributionControl.remove();
+  buildings3dLayer = L.layerGroup();
 
   featureLayers.selected = L.layerGroup().addTo(map);
   featureLayers.liveVehicles = L.layerGroup().addTo(map);
   featureLayers.nearbyStops = L.layerGroup().addTo(map);
 
   map.on("click", handleMapClick);
+  const mapContainer = map.getContainer();
+  mapContainer.addEventListener("contextmenu", (event) => {
+    if (activeMapMode === "3d") event.preventDefault();
+  });
+  mapContainer.addEventListener("pointerdown", (event) => {
+    if (activeMapMode !== "3d" || event.button !== 2) return;
+    threeDOrbit = { x: event.clientX, y: event.clientY, yaw: 0, pitch: 0 };
+    map.dragging.disable();
+    mapContainer.setPointerCapture(event.pointerId);
+  });
+  mapContainer.addEventListener("pointermove", (event) => {
+    if (!threeDOrbit) return;
+    threeDOrbit.yaw = Math.max(-180, Math.min(180, threeDOrbit.yaw + (event.clientX - threeDOrbit.x) * 0.45));
+    threeDOrbit.pitch = Math.max(-35, Math.min(35, threeDOrbit.pitch + (event.y - threeDOrbit.y) * 0.22));
+    threeDOrbit.x = event.clientX;
+    threeDOrbit.y = event.clientY;
+    mapContainer.style.setProperty("--three-d-yaw", `${threeDOrbit.yaw}deg`);
+    mapContainer.style.setProperty("--three-d-pitch", `${threeDOrbit.pitch}deg`);
+  });
+  const stopThreeDOrbit = (event) => {
+    if (!threeDOrbit) return;
+    threeDOrbit = null;
+    map.dragging.enable();
+    if (event?.pointerId !== undefined && mapContainer.hasPointerCapture(event.pointerId)) {
+      mapContainer.releasePointerCapture(event.pointerId);
+    }
+  };
+  mapContainer.addEventListener("pointerup", stopThreeDOrbit);
+  mapContainer.addEventListener("pointercancel", stopThreeDOrbit);
   window.addEventListener("resize", () => map.invalidateSize());
   loadLocalData();
+}
+
+function initializeThreeDMap() {
+  if (threeDMap || !window.maplibregl) return threeDMap;
+  const container = document.querySelector("#three-d-map");
+  if (!container) return null;
+  threeDMap = new maplibregl.Map({
+    container,
+    style: "https://tiles.openfreemap.org/styles/liberty",
+    center: [BENGALURU[1], BENGALURU[0]],
+    zoom: 15.2,
+    pitch: 62,
+    bearing: -18,
+    maxPitch: 82,
+    antialias: true,
+    attributionControl: false,
+    dragRotate: true,
+    touchZoomRotate: true,
+    keyboard: true,
+  });
+  // Keep one compass: Payana's compass control also resets the 3D bearing.
+  threeDMap.addControl(new maplibregl.NavigationControl({ showZoom: true, showCompass: false }), "top-right");
+  threeDMap.on("move", () => {
+    const status = document.querySelector("#three-d-status");
+    if (!status) return;
+    status.textContent = `Drag to move · right-drag to look around · ${Math.round(threeDMap.getBearing())}° ${Math.round(threeDMap.getPitch())}° · click a building for details`;
+  });
+  threeDMap.on("style.load", () => {
+    try { threeDMap.setProjection({ type: "globe" }); } catch (_) { /* compatible fallback */ }
+    const layers = threeDMap.getStyle()?.layers || [];
+    threeDBuildingLayerIds = layers
+      .filter((layer) => /building/i.test(layer.id) && layer.type === "fill-extrusion")
+      .map((layer) => layer.id);
+    layers.forEach((layer) => {
+      if (!/building/i.test(layer.id) || layer.type !== "fill-extrusion") return;
+      threeDMap.setPaintProperty(layer.id, "fill-extrusion-color", ["coalesce", ["get", "colour"], "#b8c9d2"]);
+      threeDMap.setPaintProperty(layer.id, "fill-extrusion-height", ["coalesce", ["get", "render_height"], ["get", "height"], ["*", ["coalesce", ["get", "building:levels"], 2], 3.2]]);
+      threeDMap.setPaintProperty(layer.id, "fill-extrusion-base", ["coalesce", ["get", "render_min_height"], 0]);
+      threeDMap.setPaintProperty(layer.id, "fill-extrusion-opacity", 0.88);
+    });
+    threeDMap.on("click", (event) => {
+      if (!threeDBuildingLayerIds.length) return;
+      const features = threeDMap.queryRenderedFeatures(event.point, { layers: threeDBuildingLayerIds });
+      const properties = features[0]?.properties || {};
+      if (!features.length) return;
+      const name = safeText(properties.name || properties["name:en"], "Mapped building");
+      const levels = properties["building:levels"] || properties.levels;
+      new maplibregl.Popup({ closeButton: true, maxWidth: "260px" })
+        .setLngLat(event.lngLat)
+        .setHTML(`<strong>${name.replace(/[&<>]/g, "")}</strong>${levels ? `<br><small>${String(levels).replace(/[&<>]/g, "")} levels</small>` : ""}`)
+        .addTo(threeDMap);
+    });
+    if (typeof threeDMap.setSky === "function") {
+      threeDMap.setSky({
+        "sky-color": "#8fc8e8",
+        "horizon-color": "#d6f0ff",
+        "fog-color": "#d6f0ff",
+        "sky-horizon-blend": 0.5,
+        "horizon-fog-blend": 0.4,
+        "fog-ground-blend": 0.2,
+      });
+    }
+  });
+  threeDMap.on("error", (event) => {
+    if (event?.error?.message) setMessage(`3D map: ${event.error.message}`, "error");
+  });
+  return threeDMap;
+}
+
+async function setMapMode(mode) {
+  const modeGeneration = ++mapModeGeneration;
+  const mapButton = document.querySelector("#map-mode-map");
+  const imageryButton = document.querySelector("#map-mode-imagery");
+  const threeDButton = document.querySelector("#map-mode-3d");
+  const modeToggle = document.querySelector("#map-mode-toggle");
+  const imageryActive = mode === "imagery";
+  const threeDActive = mode === "3d";
+  const mapPanel = document.querySelector(".map-panel");
+  const scene = document.querySelector("#three-d-map");
+  const assist = document.querySelector("#three-d-assist");
+  const appShell = document.querySelector(".app-shell");
+  const exitThreeD = document.querySelector("#three-d-exit");
+  activeMapMode = mode;
+  appShell?.classList.toggle("three-d-fullscreen", threeDActive);
+  if (exitThreeD) exitThreeD.hidden = !threeDActive;
+  if (imageryActive) imageryLayer?.addTo(map);
+  else imageryLayer && map.removeLayer(imageryLayer);
+  mapButton.classList.toggle("active", !imageryActive && !threeDActive);
+  imageryButton.classList.toggle("active", imageryActive);
+  threeDButton.classList.toggle("active", threeDActive);
+  mapButton.setAttribute("aria-pressed", String(!imageryActive && !threeDActive));
+  imageryButton.setAttribute("aria-pressed", String(imageryActive));
+  threeDButton.setAttribute("aria-pressed", String(threeDActive));
+  modeToggle.firstChild.textContent = `${threeDActive ? "3D" : imageryActive ? "Aerial" : "Map"} `;
+  document.querySelector("#map-mode-menu").hidden = true;
+  modeToggle.setAttribute("aria-expanded", "false");
+  if (threeDActive) {
+    const sceneMap = initializeThreeDMap();
+    mapPanel?.classList.add("three-d-active");
+    if (scene) scene.hidden = false;
+    if (assist) assist.hidden = false;
+    if (sceneMap) {
+      const center = map.getCenter();
+      sceneMap.jumpTo({ center: [center.lng, center.lat], zoom: Math.max(14.5, map.getZoom()), pitch: 62, bearing: -18 });
+      requestAnimationFrame(() => sceneMap.resize());
+    }
+    if (modeGeneration !== mapModeGeneration) {
+      mapPanel?.classList.remove("three-d-active", "road-view-enabled");
+      if (scene) scene.hidden = true;
+      return;
+    }
+  } else if (buildings3dLayer) {
+    mapPanel?.classList.remove("three-d-active", "road-view-enabled");
+    if (scene) scene.hidden = true;
+    if (assist) assist.hidden = true;
+    if (threeDMap) {
+      const center = threeDMap.getCenter();
+      map.setView([center.lat, center.lng], Math.min(18, Math.round(threeDMap.getZoom())));
+    }
+  }
+}
+
+function focusPlaceOnMaps(place) {
+  if (!place || !Number.isFinite(Number(place.lat)) || !Number.isFinite(Number(place.lon))) return;
+  const point = [Number(place.lat), Number(place.lon)];
+  map.setView(point, Math.max(map.getZoom(), 15), { animate: true });
+  selectedPlaceMarker?.remove();
+  selectedPlaceMarker = L.circleMarker(point, {
+    radius: 9,
+    color: "#fff",
+    weight: 3,
+    fillColor: "#287be0",
+    fillOpacity: 1,
+  }).bindTooltip(place.label || "Selected place", { direction: "top" }).addTo(map);
+  if (threeDMap && activeMapMode === "3d") {
+    threeDMap.easeTo({ center: [point[1], point[0]], zoom: Math.max(15, threeDMap.getZoom()), duration: 650 });
+    if (!threeDPlaceMarker) {
+      threeDPlaceMarker = new maplibregl.Marker({ color: "#287be0" }).setLngLat([point[1], point[0]]).addTo(threeDMap);
+    } else {
+      threeDPlaceMarker.setLngLat([point[1], point[0]]);
+    }
+  }
+}
+
+function renderThreeDRoute(option) {
+  if (!threeDMap) return;
+  const points = option.type === "transit"
+    ? option.data.points
+    : option.data.geometry?.coordinates?.map(([lon, lat]) => [lat, lon]);
+  if (!Array.isArray(points) || points.length < 2) return;
+  const coordinates = points.map(([lat, lon]) => [Number(lon), Number(lat)])
+    .filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat));
+  if (coordinates.length < 2) return;
+  const draw = () => {
+    const feature = { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates } };
+    const source = threeDMap.getSource(THREE_D_ROUTE_SOURCE);
+    if (source) source.setData({ type: "FeatureCollection", features: [feature] });
+    else {
+      threeDMap.addSource(THREE_D_ROUTE_SOURCE, { type: "geojson", data: { type: "FeatureCollection", features: [feature] } });
+      threeDMap.addLayer({
+        id: THREE_D_ROUTE_LAYER,
+        type: "line",
+        source: THREE_D_ROUTE_SOURCE,
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#287be0", "line-width": 6, "line-opacity": 0.9, "line-blur": 0.3 },
+      });
+    }
+  };
+  if (threeDMap.isStyleLoaded()) draw();
+  else threeDMap.once("load", draw);
+}
+
+function updatePhoneHeading(event) {
+  const rawHeading = Number.isFinite(event.webkitCompassHeading)
+    ? event.webkitCompassHeading
+    : Number.isFinite(event.alpha) ? (360 - event.alpha) % 360 : null;
+  if (!Number.isFinite(rawHeading)) return;
+  const heading = Math.round((rawHeading + 360) % 360);
+  const headingText = document.querySelector("#three-d-heading");
+  if (headingText) headingText.textContent = `${headingCompassDirection(heading)} · ${heading}° · move your phone to look around`;
+  document.querySelector(".map-panel")?.style.setProperty("--phone-heading", `${heading}deg`);
+  updateCompass(heading);
+  if (orientationEnabled && threeDMap && activeMapMode === "3d") {
+    const phonePitch = Number.isFinite(event.beta)
+      ? Math.max(28, Math.min(72, 58 + (event.beta - 45) * 0.35))
+      : 42;
+    threeDMap.jumpTo({ bearing: heading, pitch: phonePitch });
+    const status = document.querySelector("#three-d-status");
+    if (status) status.textContent = `Phone view · ${headingCompassDirection(heading)} ${heading}° · tilt to look around · turn phone to rotate`;
+  }
+}
+
+async function enablePhoneOrientation(event) {
+  const button = event.currentTarget;
+  try {
+    if (typeof DeviceOrientationEvent === "undefined") throw new Error("Phone orientation is not available in this browser.");
+    if (typeof DeviceOrientationEvent.requestPermission === "function") {
+      const permission = await DeviceOrientationEvent.requestPermission();
+      if (permission !== "granted") throw new Error("Orientation permission was not granted.");
+    }
+    if (!orientationEnabled) {
+      window.addEventListener("deviceorientationabsolute", updatePhoneHeading, true);
+      window.addEventListener("deviceorientation", updatePhoneHeading, true);
+      orientationEnabled = true;
+    }
+    if (threeDMap && activeMapMode === "3d") threeDMap.setCenter([map.getCenter().lng, map.getCenter().lat]);
+    document.querySelector(".map-panel")?.classList.add("road-view-enabled");
+    document.querySelector("#three-d-phone-view").textContent = "Phone view on · move to look around";
+    button.textContent = "Phone view on";
+    const headingText = document.querySelector("#three-d-heading");
+    if (headingText) headingText.textContent = "Move your phone to look around the road view";
+  } catch (error) {
+    const headingText = document.querySelector("#three-d-heading");
+    if (headingText) headingText.textContent = error.message;
+  }
+}
+
+async function load3DBuildings(force = false) {
+  if (!map || !buildings3dLayer) return;
+  if (!force && buildings3dLayer.getLayers().length) return;
+  buildings3dLayer.clearLayers();
+  buildings3dRequest?.abort();
+  buildings3dRequest = new AbortController();
+  const bounds = map.getBounds().pad(-0.25);
+  const query = `[out:json][timeout:20];(way["building"](${bounds.getSouth()},${bounds.getWest()},${bounds.getNorth()},${bounds.getEast()}););out geom 300;`;
+  try {
+    const response = await request(`${OSM_BUILDINGS_URL}?data=${encodeURIComponent(query)}`, {
+      signal: buildings3dRequest.signal,
+    }, 24000);
+    const data = await response.json();
+    if (data.elements?.length) {
+      data.elements.forEach((building) => render3DBuilding(building));
+      setMessage(`${data.elements.length} real OpenStreetMap buildings shown. Right-drag to orbit the 3D view; left-drag to move.`);
+    } else {
+      setMessage("No mapped buildings were found at this zoom. Move or zoom the map to load real buildings.");
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      setMessage("Real 3D building data is unavailable right now. Try moving or zooming the map again.", "error");
+    }
+  }
+}
+
+function render3DBuilding(building) {
+  const geometry = building.geometry || [];
+  if (geometry.length < 4) return;
+  const footprint = geometry.map((point) => [point.lat, point.lon]);
+  const tags = building.tags || {};
+  const levels = Number.parseFloat(tags["building:levels"] || tags.levels || "") || 2;
+  const height = Math.max(1, Math.min(14, levels)) * 0.000055;
+  const wall = footprint.map(([lat, lon]) => [lat - height, lon - height * 0.45]);
+  L.polygon(wall, { stroke: false, fillColor: "#4f6774", fillOpacity: 0.5 }).addTo(buildings3dLayer);
+  L.polygon(footprint, {
+    color: "#3f5965",
+    weight: 1.2,
+    fillColor: levels > 5 ? "#d18d5c" : "#9ebdca",
+    fillOpacity: 0.84,
+  }).bindTooltip(`${safeText(tags.name, "Mapped building")} · ${Math.round(levels)} levels`).addTo(buildings3dLayer);
+}
+
+function showLocationWelcome() {
+  if (sessionStorage.getItem("payana-location-welcome-seen") === "1") return;
+  document.querySelector("#location-welcome").hidden = false;
+}
+
+function closeLocationWelcome() {
+  sessionStorage.setItem("payana-location-welcome-seen", "1");
+  document.querySelector("#location-welcome").hidden = true;
 }
 
 async function loadLocalData() {
@@ -259,8 +591,9 @@ async function searchMap(query) {
         if (place.bounds && ["district", "taluk"].includes(place.placeType)) {
           map.fitBounds(place.bounds, { padding: [24, 24], maxZoom: 11 });
         } else {
-          map.setView([place.lat, place.lon], Math.max(map.getZoom(), 15));
+          focusPlaceOnMaps(place);
         }
+        if (place.bounds && ["district", "taluk"].includes(place.placeType)) focusPlaceOnMaps({ ...place, lat: map.getCenter().lat, lon: map.getCenter().lng });
         showPlaceDetails(place);
         navigateToView("place");
       });
@@ -487,6 +820,14 @@ function openDirectionsToSearchPlace() {
 function clearPlaceDetails() {
   selectedSearchPlace = null;
   elements.placeDetails.hidden = true;
+  selectedPlaceMarker?.remove();
+  selectedPlaceMarker = null;
+  threeDPlaceMarker?.remove();
+  threeDPlaceMarker = null;
+}
+
+function clearSearchSelection() {
+  if (!elements.mapSearch.value.trim()) clearPlaceDetails();
 }
 
 function updateMapSearch() {
@@ -495,7 +836,14 @@ function updateMapSearch() {
   elements.mapSearchResults.replaceChildren();
   elements.mapSearchResults.classList.remove("open");
   clearPlaceDetails();
-  updateMapSearch.timer = setTimeout(() => searchMap(elements.mapSearch.value), 350);
+  if (elements.mapSearch.value.trim().length >= 2) {
+    elements.mapSearchResults.classList.add("open");
+    const loading = document.createElement("div");
+    loading.className = "top-search-context";
+    loading.textContent = "Finding suggestions…";
+    elements.mapSearchResults.append(loading);
+  }
+  updateMapSearch.timer = setTimeout(() => searchMap(elements.mapSearch.value), 180);
 }
 
 function debounceGeocoder(which) {
@@ -903,6 +1251,7 @@ function selectRouteOption(option, card) {
   document.querySelectorAll(".route-card").forEach((item) => item.classList.remove("selected"));
   card.classList.add("selected");
   selectedRoute = option;
+  renderThreeDRoute(option);
   navigationStepIndex = 0;
   document.querySelector("#navigation-guidance").hidden = true;
   stopLiveVehicleTracking();
@@ -1001,12 +1350,32 @@ function renderRouteDetails(option) {
       ? "Car route from OpenStreetMap routing. Time is an estimate and does not include live traffic."
       : "Walking route from OpenStreetMap routing. Time is an estimate.";
     panel.append(details);
-    if (option.type === "walk") {
-      const instructions = document.createElement("p");
-      instructions.className = "route-leg-detail";
-      instructions.textContent = walkingInstructions(option.data);
-      panel.append(instructions);
+    const instructions = document.createElement("div");
+    instructions.className = "route-leg-detail route-step-list";
+    const instructionTitle = document.createElement("strong");
+    instructionTitle.textContent = option.type === "car" ? "Driving directions" : "Walking directions";
+    instructions.append(instructionTitle);
+    const steps = option.data.legs?.flatMap((leg) => leg.steps || []) || [];
+    if (!steps.length) {
+      const fallback = document.createElement("span");
+      fallback.textContent = "Follow the highlighted route on the map.";
+      instructions.append(fallback);
+    } else {
+      const list = document.createElement("ol");
+      steps.slice(0, 8).forEach((step) => {
+        const maneuver = step.maneuver || {};
+        const road = step.name ? ` on ${step.name}` : "";
+        const item = document.createElement("li");
+        item.textContent = maneuver.type === "arrive"
+          ? "Arrive at your destination"
+          : maneuver.type === "depart"
+            ? `Start${road}`
+            : `${maneuver.type === "continue" ? "Continue" : maneuver.type === "roundabout" ? `Take exit ${maneuver.exit || ""}` : `Turn ${maneuver.modifier || "ahead"}`}${road}`;
+        list.append(item);
+      });
+      instructions.append(list);
     }
+    panel.append(instructions);
     return;
   }
 
@@ -1618,12 +1987,12 @@ function updateLocationPermissionState(state) {
   const status = document.querySelector("#location-status");
   status.classList.toggle("location-error", state === "denied");
   status.textContent = state === "granted"
-    ? "Location permission is allowed. Tap My location to show your current position."
+    ? "Location permission is allowed. Your position will be shown on the map."
     : state === "denied"
       ? "Location permission is blocked. Allow it in your browser's site settings, then try again."
       : state === "prompt"
-        ? "No location permission yet. Tap My location when you want the browser to ask."
-        : "Tap My location to ask your browser for access. No location is requested on opening.";
+        ? "Location permission is ready. Asking the browser for your position…"
+        : "Asking the browser for location access…";
 }
 
 async function checkLocationPermission() {
@@ -1655,37 +2024,58 @@ function requestCurrentLocation(onSuccess, options = {}) {
     return;
   }
   document.querySelector("#location-status").classList.remove("location-error");
-  document.querySelector("#location-status").textContent = "Requesting your location. Your browser may ask permission.";
-  navigator.geolocation.getCurrentPosition((position) => {
+  const status = document.querySelector("#location-status");
+  status.textContent = "Finding your location…";
+  if (options.watch) setLocationFollowMode(true);
+  let delivered = false;
+  const deliver = (position, refined = false) => {
+    delivered = true;
     displayCurrentLocation(position, options);
     onSuccess?.(position);
-  }, (error) => {
-    const message = error.code === 1
-      ? "Location access was denied. Allow it in your browser's site settings and try again."
-      : error.code === 2
-        ? "Your device could not determine a location. Check device location services and try again."
-        : error.code === 3
-          ? "Location lookup timed out. Move to an area with a clearer GPS signal and try again."
-          : `Could not get your location: ${error.message}`;
-    const status = document.querySelector("#location-status");
-    status.classList.add("location-error");
-    status.textContent = message;
-    options.onError?.(message);
-  }, {
-    enableHighAccuracy: true,
-    timeout: options.timeout || LOCATION_TIMEOUT_MS,
-    maximumAge: options.maximumAge ?? 0,
-  });
+    if (refined) status.textContent += " · GPS refined";
+  };
+  const requestPrecise = () => navigator.geolocation.getCurrentPosition(
+    (position) => deliver(position, true),
+    (error) => {
+      if (!delivered) {
+        const message = error.code === 1
+          ? "Location access was denied. Allow it in your browser's site settings and try again."
+          : error.code === 2
+            ? "Your device could not determine a location. Check device location services and try again."
+            : "Location lookup timed out. Move somewhere with a clearer GPS signal and try again.";
+        status.classList.add("location-error");
+        status.textContent = message;
+        options.onError?.(message);
+      }
+    },
+    { enableHighAccuracy: true, timeout: options.preciseTimeout || 10000, maximumAge: 0 },
+  );
+  navigator.geolocation.getCurrentPosition(
+    (position) => {
+      deliver(position);
+      if (options.refine !== false && (position.coords.accuracy || Infinity) > 80) requestPrecise();
+    },
+    () => requestPrecise(),
+    { enableHighAccuracy: false, timeout: options.quickTimeout || 4000, maximumAge: options.maximumAge ?? 60000 },
+  );
+  if (options.watch && locationWatch === null) {
+    locationWatch = navigator.geolocation.watchPosition(
+      (position) => displayCurrentLocation(position, { follow: locationFollowEnabled, centerMap: locationFollowEnabled }),
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 },
+    );
+  }
 }
 
 function displayCurrentLocation(position, options = {}) {
-  const { latitude, longitude, accuracy, heading } = position.coords;
+  const { latitude, longitude, accuracy, heading, altitude } = position.coords;
   const point = L.latLng(latitude, longitude);
   latestLocation = {
     lat: latitude,
     lon: longitude,
     accuracy: Number.isFinite(accuracy) ? Math.max(0, accuracy) : 0,
     heading: Number.isFinite(heading) ? heading : null,
+    altitude: Number.isFinite(altitude) ? altitude : null,
   };
   if (!currentLocationMarker) {
     currentLocationMarker = L.marker(point, {
@@ -1716,6 +2106,7 @@ function displayCurrentLocation(position, options = {}) {
   if (markerElement) {
     markerElement.style.transform = Number.isFinite(heading) ? `rotate(${heading}deg)` : "";
   }
+  updateCompass(heading);
   if (options.follow) {
     if (map.getZoom() < 18) map.setView(point, 18, { animate: true });
     else map.panTo(point, { animate: true, duration: 0.4 });
@@ -1724,6 +2115,21 @@ function displayCurrentLocation(position, options = {}) {
       : latestLocation.accuracy <= 150 ? 16
         : 15;
     map.setView(point, options.zoom || Math.max(map.getZoom(), accuracyZoom), { animate: true });
+  }
+  if (activeMapMode === "3d" && threeDMap) {
+    threeDMap.easeTo({ center: [longitude, latitude], duration: 350 });
+    if (!threeDLocationMarker) {
+      const markerElement = document.createElement("div");
+      markerElement.className = "three-d-location-marker";
+      markerElement.innerHTML = "<span></span>";
+      threeDLocationMarker = new maplibregl.Marker({ element: markerElement, anchor: "center" })
+        .setLngLat([longitude, latitude])
+        .addTo(threeDMap);
+    } else {
+      threeDLocationMarker.setLngLat([longitude, latitude]);
+    }
+    const markerArrow = threeDLocationMarker.getElement()?.querySelector("span");
+    if (markerArrow && Number.isFinite(heading)) markerArrow.style.transform = `rotate(${heading}deg)`;
   }
 
   const latitudeHemisphere = latitude >= 0 ? "N" : "S";
@@ -1734,16 +2140,85 @@ function displayCurrentLocation(position, options = {}) {
     ? `GPS accuracy ±${Math.round(latestLocation.accuracy)} m · Move outdoors for a better fix.`
     : `GPS accuracy ±${Math.round(latestLocation.accuracy)} m`;
   locationStatus.textContent = `You are here: ${Math.abs(latitude).toFixed(5)}° ${latitudeHemisphere}, ${Math.abs(longitude).toFixed(5)}° ${longitudeHemisphere} · ${accuracyText}`;
-  currentLocationMarker.setTooltipContent(`Your current location · accuracy ±${Math.round(latestLocation.accuracy)} m`);
+  const altitudeText = Number.isFinite(latestLocation.altitude)
+    ? `Altitude ${Math.round(latestLocation.altitude)} m`
+    : "Altitude unavailable from this device";
+  currentLocationMarker.setTooltipContent(`Your current location · ${altitudeText} · accuracy ±${Math.round(latestLocation.accuracy)} m`);
   document.querySelector("#share-location").disabled = false;
   document.querySelector("#location-heading").textContent = Number.isFinite(heading)
     ? `North is up · GPS heading ${headingCompassDirection(heading)} (${Math.round(heading)}°)`
     : "North is up · GPS heading appears while you are moving.";
+  const locationContext = document.querySelector("#location-context");
+  const contextMoved = !lastLocationContextPoint || map.distance(lastLocationContextPoint, point) > 120;
+  if (contextMoved) {
+    lastLocationContextPoint = point;
+    locationContext.textContent = `${altitudeText} · Checking whether you are near a mapped road or building…`;
+    updateLocationContext(latitude, longitude);
+  }
+  if (locationFollowEnabled) {
+    locationStatus.textContent += " · Live follow on";
+  }
+  if (options.auto3d) setMapMode("3d");
   return point;
+}
+
+let locationContextRequest = null;
+async function updateLocationContext(latitude, longitude) {
+  locationContextRequest?.abort();
+  locationContextRequest = new AbortController();
+  const query = `[out:json][timeout:10];(way["building"](around:30,${latitude},${longitude});way["highway"](around:30,${latitude},${longitude}););out tags center;`;
+  try {
+    const response = await request(`${OVERPASS_URL}?data=${encodeURIComponent(query)}`, {
+      signal: locationContextRequest.signal,
+    }, 14000);
+    const data = await response.json();
+    const building = data.elements?.find((element) => element.tags?.building);
+    const road = data.elements?.find((element) => element.tags?.highway);
+    const altitudeText = Number.isFinite(latestLocation?.altitude)
+      ? `Altitude ${Math.round(latestLocation.altitude)} m`
+      : "Altitude unavailable from this device";
+    const placeText = building
+      ? `Inside/near ${building.tags.name || "a mapped building"}`
+      : road
+        ? `On/near ${road.tags.name || "a mapped road"}`
+        : "No nearby mapped road or building";
+    document.querySelector("#location-context").textContent = `${altitudeText} · ${placeText}`;
+  } catch (error) {
+    if (error.name !== "AbortError") document.querySelector("#location-context").textContent = "Nearby road/building context is unavailable right now.";
+  }
 }
 
 function headingCompassDirection(heading) {
   return ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(heading / 45) % 8];
+}
+
+function updateCompass(heading) {
+  if (!Number.isFinite(heading)) return;
+  const direction = headingCompassDirection(heading);
+  const directionLabel = document.querySelector("#compass-direction");
+  if (directionLabel) directionLabel.textContent = direction;
+  const compass = document.querySelector("#compass-control");
+  const needle = compass?.querySelector(".mini-compass-needle");
+  if (needle) needle.style.transform = `rotate(${heading}deg)`;
+  compass?.setAttribute("aria-label", `Compass: heading ${direction} (${Math.round(heading)} degrees)`);
+}
+
+function setLocationFollowMode(enabled) {
+  locationFollowEnabled = enabled;
+  const button = document.querySelector("#show-my-location");
+  if (!button) return;
+  button.setAttribute("aria-label", enabled ? "Stop following my live location" : "Center map on my current location");
+  button.title = enabled ? "Stop following my live location" : "Center map on my location";
+  button.classList.toggle("location-following", enabled);
+  const status = document.querySelector("#location-status");
+  if (enabled && latestLocation) status.textContent += " · Live follow on";
+}
+
+function stopLocationWatch() {
+  if (locationWatch !== null && navigator.geolocation) navigator.geolocation.clearWatch(locationWatch);
+  locationWatch = null;
+  setLocationFollowMode(false);
+  setMessage("Live location follow stopped. Your last position remains on the map.");
 }
 
 function setCurrentLocationAsOrigin(position) {
@@ -2067,16 +2542,77 @@ elements.form.addEventListener("submit", planJourney);
 elements.startNavigation.addEventListener("click", startNavigation);
 document.querySelector("#locate-me").addEventListener("click", useCurrentLocation);
 document.querySelector("#show-my-location").addEventListener("click", () => {
+  if (locationWatch !== null && locationFollowEnabled) {
+    stopLocationWatch();
+    return;
+  }
   requestCurrentLocation((position) => {
     setCurrentLocationAsOrigin(position);
     setMessage("Your current location is shown on the map and set as the journey start.");
   }, {
     zoom: 16,
+    watch: true,
     onError: (message) => setMessage(message, "error"),
   });
 });
 document.querySelector("#share-location").addEventListener("click", shareCurrentLocation);
+document.querySelector("#map-mode-map").addEventListener("click", () => setMapMode("map"));
+document.querySelector("#map-mode-imagery").addEventListener("click", () => setMapMode("imagery"));
+document.querySelector("#map-mode-3d").addEventListener("click", () => setMapMode("3d"));
+document.querySelector("#three-d-exit").addEventListener("click", () => setMapMode("map"));
+document.querySelector("#three-d-reset")?.addEventListener("click", () => {
+  if (!threeDMap) return;
+  const center = map.getCenter();
+  threeDMap.easeTo({ center: [center.lng, center.lat], zoom: Math.max(14.5, map.getZoom()), pitch: 62, bearing: -18, duration: 650 });
+});
+document.querySelector("#three-d-phone-view")?.addEventListener("click", enablePhoneOrientation);
+document.querySelector("#three-d-locate")?.addEventListener("click", () => {
+  if (!threeDMap) return;
+  requestCurrentLocation(() => setMessage("Your live location is shown in 3D."), {
+    watch: true,
+    onError: (message) => setMessage(message, "error"),
+  });
+});
+document.querySelector("#map-credit-button")?.addEventListener("click", (event) => {
+  const popover = document.querySelector("#map-credit-popover");
+  if (!popover) return;
+  const open = popover.hidden;
+  popover.hidden = !open;
+  event.currentTarget.setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && activeMapMode === "3d") setMapMode("map");
+});
+document.querySelector("#map-mode-toggle").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = document.querySelector("#map-mode-menu");
+  menu.hidden = !menu.hidden;
+  event.currentTarget.setAttribute("aria-expanded", String(!menu.hidden));
+});
+document.addEventListener("click", (event) => {
+  const selector = document.querySelector(".topbar-map-selector");
+  if (!selector.contains(event.target)) {
+    document.querySelector("#map-mode-menu").hidden = true;
+    document.querySelector("#map-mode-toggle").setAttribute("aria-expanded", "false");
+  }
+});
+document.querySelector("#welcome-skip-location").addEventListener("click", closeLocationWelcome);
+document.querySelector("#welcome-use-location").addEventListener("click", () => {
+  closeLocationWelcome();
+  requestCurrentLocation((position) => {
+    setCurrentLocationAsOrigin(position);
+    setMessage("Welcome to Payana. Your current location is ready as the journey start.");
+  }, {
+    zoom: 16,
+    onError: (message) => setMessage(message, "error"),
+  });
+});
 document.querySelector("#compass-control").addEventListener("click", () => {
+  if (activeMapMode === "3d" && threeDMap) {
+    threeDMap.easeTo({ bearing: 0, duration: 450 });
+    updateCompass(0);
+    setMessage("3D map bearing reset to north.");
+  }
   setLocationInfoVisible(document.querySelector("#location-info").hidden);
 });
 document.querySelector("#nearby-search").addEventListener("click", scanNearbyTransit);
@@ -2118,6 +2654,30 @@ document.querySelectorAll(".recent-row button").forEach((button) => {
 });
 document.querySelector("#map-search").addEventListener("input", updateMapSearch);
 document.querySelector("#map-search").addEventListener("focus", updateMapSearch);
+document.querySelector("#map-search").addEventListener("search", () => {
+  clearSearchSelection();
+  updateMapSearch();
+});
+document.querySelector("#map-search").addEventListener("keydown", (event) => {
+  const results = [...elements.mapSearchResults.querySelectorAll("button:not(:disabled)")];
+  if (event.key === "Escape") {
+    elements.mapSearchResults.classList.remove("open");
+    event.currentTarget.blur();
+    return;
+  }
+  if (!results.length || !["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
+  const activeIndex = results.indexOf(document.activeElement);
+  if (event.key === "Enter" && activeIndex >= 0) {
+    event.preventDefault();
+    results[activeIndex].click();
+    return;
+  }
+  event.preventDefault();
+  const nextIndex = event.key === "ArrowDown"
+    ? (activeIndex + 1) % results.length
+    : (activeIndex - 1 + results.length) % results.length;
+  results[nextIndex].focus();
+});
 document.querySelector("#place-directions").addEventListener("click", openDirectionsToSearchPlace);
 document.querySelector("#place-details-close").addEventListener("click", () => {
   clearPlaceDetails();

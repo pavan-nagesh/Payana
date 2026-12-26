@@ -9,6 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@700;800&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
     <link rel="stylesheet" href="src/css/app.css" />
   </head>
   <body>
@@ -25,6 +26,14 @@
           <input id="map-search" type="search" placeholder="Search places, colleges, hospitals..." autocomplete="off" aria-label="Search places and businesses on map" />
           <div class="top-search-results" id="map-search-results" role="listbox"></div>
         </div>
+        <section class="topbar-map-selector" aria-label="Map display mode">
+          <button type="button" class="map-mode-selector-button" id="map-mode-toggle" aria-expanded="false">Map <span aria-hidden="true">⌄</span></button>
+          <div class="map-mode-menu" id="map-mode-menu" hidden>
+            <button type="button" class="map-mode-button active" id="map-mode-map" aria-pressed="true">Map</button>
+            <button type="button" class="map-mode-button" id="map-mode-imagery" aria-pressed="false">Aerial</button>
+            <button type="button" class="map-mode-button" id="map-mode-3d" aria-pressed="false">3D</button>
+          </div>
+        </section>
         <button type="button" class="icon-button" id="notifications-toggle" aria-label="Notifications" aria-expanded="false">
           <svg viewBox="0 0 24 24"><path d="M18 16H6l1.5-2V9a4.5 4.5 0 0 1 9 0v5L18 16ZM10 19h4"/></svg>
         </button>
@@ -180,12 +189,26 @@
         <section class="workspace" id="plan-view">
           <div class="map-panel">
             <div class="city-map" id="city-map" role="application" aria-label="OpenStreetMap, initially centered on Bengaluru"></div>
+            <button type="button" class="three-d-exit" id="three-d-exit" hidden>Exit 3D</button>
+            <div class="three-d-map" id="three-d-map" hidden aria-label="Movable 3D OpenStreetMap buildings"></div>
+            <section class="three-d-assist" id="three-d-assist" hidden aria-live="polite">
+              <strong>3D explore</strong>
+              <span id="three-d-status">Drag to move · right-drag to look around · wheel to zoom · click a building for details</span>
+              <button type="button" id="three-d-phone-view">Use phone view</button>
+              <button type="button" id="three-d-locate">Locate me in 3D</button>
+              <button type="button" id="three-d-reset">Reset view</button>
+            </section>
+            <button type="button" class="map-credit-button" id="map-credit-button" aria-label="Map credits" aria-expanded="false">i</button>
+            <section class="map-credit-popover" id="map-credit-popover" hidden>
+              <strong>Map credits</strong>
+              <p>© OpenStreetMap contributors · MapLibre · OpenFreeMap</p>
+            </section>
             <section class="map-location-tools" aria-label="Location and direction controls">
               <button type="button" class="map-tool-button" id="show-my-location" aria-label="Center map on my current location" title="Center map on my location">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3M23 12h-3M12 23v-3M1 12h3"/></svg>
               </button>
               <button type="button" class="map-tool-button" id="compass-control" aria-label="Compass: north is up" aria-controls="location-info" aria-expanded="false" title="Compass">
-                <span class="mini-compass-north">N</span>
+                <span class="mini-compass-north" id="compass-direction">N</span>
                 <svg class="mini-compass-needle" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 4 11-4 9-4-9 4-11Z"/><path d="M12 2v20"/></svg>
               </button>
               <button type="button" class="map-tool-button" id="share-location" aria-label="Share my location" title="Share location" disabled>
@@ -195,6 +218,7 @@
             <section class="map-location-info" id="location-info" hidden aria-label="Current location details">
               <p id="location-status" role="status" aria-live="polite">The website does not request location on opening. Tap My location when you want to show where you are.</p>
               <p id="location-heading" class="location-heading">North is up on this map. GPS heading appears while you are moving.</p>
+              <p id="location-context" class="location-context">Altitude and nearby road/building context will appear after GPS fixes.</p>
               <small>Your location stays in this browser unless you choose Share.</small>
             </section>
             <section class="navigation-guidance" id="navigation-guidance" hidden aria-live="polite">
@@ -258,8 +282,23 @@
       </main>
     </div>
 
+    <section class="location-welcome" id="location-welcome" hidden role="dialog" aria-modal="true" aria-labelledby="location-welcome-title">
+      <div class="location-welcome-card">
+        <span class="welcome-orb" aria-hidden="true">⌖</span>
+        <p class="heading-kicker">Welcome to Payana</p>
+        <h2 id="location-welcome-title">Start from where you are</h2>
+        <p>Use your current location to centre the map, find nearby transit, and explore mapped buildings in an open-source 3D view.</p>
+        <div class="welcome-actions">
+          <button type="button" class="find-button" id="welcome-use-location">Use my location <span>→</span></button>
+          <button type="button" class="welcome-skip" id="welcome-skip-location">Explore Bengaluru first</button>
+        </div>
+        <small>Your location is only used in this browser. Your browser will ask for permission next.</small>
+      </div>
+    </section>
+
     <script src="src/js/transit-data-loader.js"></script>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
     <script src="src/js/app.js"></script>
   </body>
 </html>
