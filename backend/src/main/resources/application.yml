@@ -3,3 +3,12 @@ server:
 spring:
   application:
     name: payana-routing-api
+
+payana:
+  cors:
+    allowed-origins: ${PAYANA_CORS_ALLOWED_ORIGINS:http://localhost:*,http://127.0.0.1:*}
+  realtime:
+    bmtc:
+      vehicle-url: https://maps.reclaim.city/bengaluru/rt/vehicle_positions.json
+      status-url: https://maps.reclaim.city/bengaluru/rt/status.json
+    cache-ttl-seconds: 30

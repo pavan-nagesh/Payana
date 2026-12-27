@@ -176,8 +176,10 @@
         if (!Number.isFinite(stopRow.sequence)) continue;
         stopRowsByRoute.push(stopRow);
         const routeStopKeys = routeStopsByStop.get(station.key) || [];
-        routeStopKeys.push(routeKey);
-        routeStopsByStop.set(station.key, routeStopKeys);
+        if (!routeStopKeys.includes(routeKey)) {
+          routeStopKeys.push(routeKey);
+          routeStopsByStop.set(station.key, routeStopKeys);
+        }
       }
     }
 
@@ -214,7 +216,7 @@
       karnatakaPlaces: places.length,
       bmtcRoutes: [...routes.values()].filter((route) => route.mode === "BUS").length,
       trains: trainRows.size,
-      metroLines: metroNames ? Object.keys(metroNames).length : 0,
+      metroLines: Object.keys(metroNames).length,
       routeStopRecords: stopRowsByRoute.length,
       mappedRoutePaths: paths.length,
     };
@@ -393,6 +395,7 @@
     const transferPenaltyMinutes = options.transferPenaltyMinutes ?? 8;
     const allowedModes = options.allowedModes ? new Set(options.allowedModes) : null;
     if (allowedModes && !allowedModes.size) return [];
+    if (haversineKm(origin.lat, origin.lon, destination.lat, destination.lon) < 0.05) return [];
     const sources = nearestTransitStops(model, origin, maxWalkKm, stopLimit, allowedModes);
     const targets = nearestTransitStops(model, destination, maxWalkKm, stopLimit, allowedModes);
     if (!sources.length || !targets.length) return [];
@@ -421,54 +424,71 @@
 
     const found = [];
     const settled = new Set();
+    const bestCostByStop = new Map();
     while (heap.length) {
       const current = heap.pop();
       if (!current || settled.has(current.stateKey) || current.cost !== distance.get(current.stateKey)) continue;
-      if (found.length >= limit
-        && current.cost >= Math.max(...found.map((route) => route.totalMinutes))) break;
+      if (found.length >= limit && current.cost >= found[found.length - 1].totalMinutes) break;
+      const bestAtStop = bestCostByStop.get(current.stopKey);
+      if (bestAtStop !== undefined && current.cost > bestAtStop + transferPenaltyMinutes) continue;
+      if (bestAtStop === undefined || current.cost < bestAtStop) {
+        bestCostByStop.set(current.stopKey, current.cost);
+      }
       settled.add(current.stateKey);
       const target = targetByKey.get(current.stopKey);
       if (target && current.cost + target.walkMinutes > 0) {
-        const path = [];
-        let stateKey = current.stateKey;
-        while (previous.get(stateKey)) {
-          const parent = previous.get(stateKey);
-          path.push(parent.edge);
-          stateKey = parent.stateKey;
-        }
-        path.reverse();
-        if (path.some((edge) => edge.mode !== "WALK")) {
-          const signature = path.filter((edge) => edge.mode !== "WALK")
-            .map((edge) => edge.routeKey).join("|");
-          if (!found.some((result) => result.signature === signature)) {
-            found.push(createRouteResult(
-              path,
-              sourceByState.get(stateKey),
-              target,
-              current.cost + target.walkMinutes,
-              signature,
-              origin,
-              destination,
-            ));
+        const candidateTotal = current.cost + target.walkMinutes;
+        if (found.length < limit || candidateTotal < found[found.length - 1].totalMinutes) {
+          const path = [];
+          let stateKey = current.stateKey;
+          while (previous.get(stateKey)) {
+            const parent = previous.get(stateKey);
+            path.push(parent.edge);
+            stateKey = parent.stateKey;
           }
-          if (found.length >= limit) break;
+          path.reverse();
+          if (path.some((edge) => edge.mode !== "WALK")) {
+            const signature = path
+              .filter((edge) => edge.mode !== "WALK")
+              .reduce((keys, edge) => {
+                if (keys[keys.length - 1] !== edge.routeKey) keys.push(edge.routeKey);
+                return keys;
+              }, [])
+              .join("|");
+            const existingIndex = found.findIndex((result) => result.signature === signature);
+            if (existingIndex === -1 || candidateTotal < found[existingIndex].totalMinutes) {
+              const result = createRouteResult(
+                path,
+                sourceByState.get(stateKey),
+                target,
+                candidateTotal,
+                signature,
+                origin,
+                destination,
+              );
+              if (existingIndex >= 0) found[existingIndex] = result;
+              else found.push(result);
+              found.sort((a, b) => a.totalMinutes - b.totalMinutes);
+              if (found.length > limit) found.length = limit;
+            }
+          }
         }
       }
 
       for (const edge of model.graph.get(current.stopKey) || []) {
         if (edge.mode !== "WALK" && allowedModes && !allowedModes.has(edge.mode)) continue;
-        const walkedSinceTransit = edge.mode === "WALK"
-          ? true
-          : false;
+        const walkedSinceTransit = edge.mode === "WALK";
         const transferPenalty = edge.mode !== "WALK"
           && current.lastRouteKey
           && current.lastRouteKey !== edge.routeKey
-          && !current.walkedSinceTransit
           ? transferPenaltyMinutes
           : 0;
         const lastRouteKey = edge.mode === "WALK" ? current.lastRouteKey : edge.routeKey;
         const nextStateKey = makeStateKey(edge.to, lastRouteKey, walkedSinceTransit);
         const candidate = current.cost + edge.minutes + transferPenalty;
+        const bestNextStop = bestCostByStop.get(edge.to);
+        if (bestNextStop !== undefined && candidate > bestNextStop + transferPenaltyMinutes) continue;
+        if (found.length >= limit && candidate >= found[found.length - 1].totalMinutes) continue;
         if (candidate < (distance.get(nextStateKey) ?? Infinity)) {
           distance.set(nextStateKey, candidate);
           previous.set(nextStateKey, { stateKey: current.stateKey, edge });
@@ -523,18 +543,28 @@
       });
     }
     if (target.distanceKm > 0.03) {
-      legs.push({
-        key: `EGRESS:${target.stop.key}`,
-        mode: "WALK",
-        routeCode: "Walk",
-        routeName: "Walk to destination",
-        stops: [target.stop, { ...target.stop, lat: destination.lat, lon: destination.lon }],
-        minutes: target.walkMinutes,
-        distanceKm: target.distanceKm,
-      });
+      const lastLeg = legs[legs.length - 1];
+      const destinationPoint = { ...target.stop, lat: destination.lat, lon: destination.lon };
+      if (lastLeg && lastLeg.mode === "WALK") {
+        lastLeg.stops.push(destinationPoint);
+        lastLeg.minutes += target.walkMinutes;
+        lastLeg.distanceKm += target.distanceKm;
+        lastLeg.routeName = "Walk to destination";
+      } else {
+        legs.push({
+          key: `EGRESS:${target.stop.key}`,
+          mode: "WALK",
+          routeCode: "Walk",
+          routeName: "Walk to destination",
+          stops: [target.stop, destinationPoint],
+          minutes: target.walkMinutes,
+          distanceKm: target.distanceKm,
+        });
+      }
     }
 
     const points = [origin];
+    if (path.length && path[0].fromStop) points.push(path[0].fromStop);
     path.forEach((edge) => points.push(edge.toStop));
     points.push(destination);
     return {
@@ -551,7 +581,7 @@
   }
 
   function search(model, text, limit = 10) {
-    const query = text.trim().toLocaleLowerCase();
+    const query = String(text || "").trim().toLocaleLowerCase();
     if (query.length < 2) return [];
     const tokens = query.split(/\s+/);
     const matches = [];
@@ -567,10 +597,19 @@
           : name.includes(query) || localName.includes(query) || code.includes(query) ? 2 : 3;
       matches.push({ item, score, routePriority: item.type === "route" ? 1 : 0 });
     }
-    return matches
-      .sort((a, b) => a.score - b.score || a.routePriority - b.routePriority || a.item.name.localeCompare(b.item.name))
-      .slice(0, limit)
-      .map((match) => match.item);
+    matches.sort((a, b) => a.score - b.score || a.routePriority - b.routePriority || a.item.name.localeCompare(b.item.name));
+    const results = [];
+    const seen = new Set();
+    for (const { item } of matches) {
+      const signature = item.type === "route"
+        ? `route:${item.key}`
+        : `${item.type}:${item.mode}:${String(item.name || "").trim().toLocaleLowerCase()}`;
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      results.push(item);
+      if (results.length >= limit) break;
+    }
+    return results;
   }
 
   async function load(fetcher = fetch, baseUrl = document.baseURI) {

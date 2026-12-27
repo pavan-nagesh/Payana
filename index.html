@@ -140,6 +140,39 @@
               <label><input type="checkbox" data-preference-mode="WALK" checked />Walk</label>
             </div>
           </div>
+          <div class="setting-block eye-assist-settings">
+            <div class="setting-row">
+              <span><strong>Eye Assist</strong><small>Spoken walking guide &amp; ahead-of-you context</small></span>
+              <button type="button" id="assist-eye-toggle" aria-pressed="false">Off</button>
+            </div>
+            <div class="assist-options" id="assist-options" hidden>
+              <label class="assist-option-row">
+                <input type="checkbox" id="assist-voice-toggle" checked />
+                <span>Voice guidance (reads roads, turns &amp; what's ahead)</span>
+              </label>
+              <label class="assist-option-row">
+                <input type="checkbox" id="assist-camera-toggle" />
+                <span>Camera AR preview (stays on your device)</span>
+              </label>
+              <label class="assist-option-row">
+                <input type="checkbox" id="assist-haptics-toggle" checked />
+                <span>Haptic pulses for turns &amp; crossings</span>
+              </label>
+              <label class="assist-option-row">
+                <input type="checkbox" id="assist-contrast-toggle" />
+                <span>High-contrast &amp; larger text</span>
+              </label>
+              <label class="assist-select-row" for="assist-interval">
+                <span>Auto-describe ahead</span>
+                <select id="assist-interval">
+                  <option value="0">On demand</option>
+                  <option value="15">Every 15 s</option>
+                  <option value="30" selected>Every 30 s</option>
+                </select>
+              </label>
+              <p class="assist-safety-note">Uses OpenStreetMap data, bundled transit stops, GPS, and phone compass to describe mapped roads, crossings, stops, and buildings. It cannot detect moving traffic, curbs, or physical obstacles—always rely on your cane, guide dog, and surroundings.</p>
+            </div>
+          </div>
         </section>
 
         <section class="drawer-section" id="emergency-panel" hidden>
@@ -189,14 +222,17 @@
         <section class="workspace" id="plan-view">
           <div class="map-panel">
             <div class="city-map" id="city-map" role="application" aria-label="OpenStreetMap, initially centered on Bengaluru"></div>
-            <button type="button" class="three-d-exit" id="three-d-exit" hidden>Exit 3D</button>
-            <div class="three-d-map" id="three-d-map" hidden aria-label="Movable 3D OpenStreetMap buildings"></div>
-            <section class="three-d-assist" id="three-d-assist" hidden aria-live="polite">
-              <strong>3D explore</strong>
-              <span id="three-d-status">Drag to move · right-drag to look around · wheel to zoom · click a building for details</span>
-              <button type="button" id="three-d-phone-view">Use phone view</button>
-              <button type="button" id="three-d-locate">Locate me in 3D</button>
-              <button type="button" id="three-d-reset">Reset view</button>
+            <video class="eye-assist-camera" id="eye-assist-camera" autoplay muted playsinline hidden aria-label="On-device rear camera preview for Eye Assist"></video>
+            <div class="eye-assist-reticle" id="eye-assist-reticle" hidden aria-hidden="true"></div>
+            <div class="three-d-road-chip" id="three-d-road-chip" hidden aria-live="polite"></div>
+            <div class="three-d-map" id="three-d-map" hidden aria-label="3D OpenStreetMap buildings and route directions"></div>
+            <section class="eye-assist-hud" id="eye-assist-hud" hidden aria-label="Eye Assist guidance" aria-live="assertive">
+              <p class="eye-assist-summary" id="eye-assist-summary">Eye Assist is on. Tap Describe ahead to hear what is in front of you.</p>
+              <div class="eye-assist-actions">
+                <button type="button" id="eye-assist-describe">Describe ahead</button>
+                <button type="button" id="eye-assist-repeat">Repeat</button>
+                <button type="button" id="eye-assist-stop">Off</button>
+              </div>
             </section>
             <button type="button" class="map-credit-button" id="map-credit-button" aria-label="Map credits" aria-expanded="false">i</button>
             <section class="map-credit-popover" id="map-credit-popover" hidden>
@@ -222,8 +258,13 @@
               <small>Your location stays in this browser unless you choose Share.</small>
             </section>
             <section class="navigation-guidance" id="navigation-guidance" hidden aria-live="polite">
-              <strong id="navigation-instruction">Navigation is off</strong>
-              <span id="navigation-distance"></span>
+              <span class="navigation-turn-icon" id="navigation-turn-icon" aria-hidden="true">
+                <svg id="navigation-turn-arrow" viewBox="0 0 24 24"><path d="M12 19V6m0 0-5 5m5-5 5 5"/></svg>
+              </span>
+              <div class="navigation-guidance-text">
+                <strong id="navigation-instruction">Navigation is off</strong>
+                <span id="navigation-distance"></span>
+              </div>
             </section>
           </div>
           <aside class="journey-panel" id="journey-panel" aria-label="Plan a journey">
